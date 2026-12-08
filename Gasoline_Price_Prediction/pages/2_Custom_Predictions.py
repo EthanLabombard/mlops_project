@@ -1,17 +1,20 @@
 import streamlit as st
 import pandas as pd
 import joblib
-from utils.prediction_helpers import make_prediction
+from utils.prediction_helpers import make_prediction, make_random_forest_prediction, validate_inputs
 
-st.set_page_config(page_title="Custom Prediction", page_icon="🔮", layout="wide")
-st.title("🔮 Custom Gasoline Price Prediction")
-
-st.write("""Change the economic indicators below to explore how different market conditions could influence next week's crude oil price, Treasury yield, and gasoline price.""")
+st.set_page_config(page_title="Custom Predictions", page_icon="🧮", layout="wide")
+st.title("🧮 Custom Gasoline Price Predictions")
+st.write("Enter your own economic and oil-market assumptions to generate one-week-ahead predictions using both multi-stage models.")
 
 #Load models and data
 @st.cache_resource
 def load_models():
-    return joblib.load("models/models.pkl")
+    linear_models = joblib.load("models/models.pkl")
+    rf_models = joblib.load("models/random_forest_models.pkl")
+
+    return linear_models, rf_models
+
 
 @st.cache_data
 def load_data():
@@ -19,151 +22,121 @@ def load_data():
     df["Week of"] = pd.to_datetime(df["Week of"])
     df = df.sort_values("Week of").reset_index(drop=True)
 
-    #Columns with missing values in the latest observation
     oil_columns = ["Weekly U.S. Field Production of Crude Oil  Thousand Barrels per Day", "Weekly U.S. Ending Stocks excluding SPR of Crude Oil  Thousand Barrels"]
 
-    #Fill missing values using the previous available observation
     df[oil_columns] = df[oil_columns].ffill()
 
     return df
 
-models = load_models()
+linear_models, rf_models = load_models()
 df = load_data()
 
-latest = df.iloc[-1]
+#Find latest valid observation for default values
+required_columns = ["Breakeven Inflation Rate", "Federal Funds Efficiency Rate", "Weekly U.S. Field Production of Crude Oil  Thousand Barrels per Day", "Weekly U.S. Ending Stocks excluding SPR of Crude Oil  Thousand Barrels", "Gas Price"]
 
-st.info(
-    f"Default inputs are based on the latest available data: "
-    f"{latest['Week of'].strftime('%B %d, %Y')}."
+valid_data = df.dropna(subset=required_columns)
+
+if valid_data.empty:
+    st.error("No observations contain all required model inputs.")
+    st.stop()
+
+latest = valid_data.iloc[-1]
+
+st.caption(
+    f"Default input values are based on the latest available observation: "
+    f"{latest['Week of'].strftime('%B %d, %Y')}"
 )
 
-st.divider()
+#Custom input form
+st.header("Enter Model Inputs")
 
-#User inputs
-st.header("Enter Economic Indicators")
+with st.form("custom_prediction_form"):
 
-col1, col2 = st.columns(2)
+    col1, col2 = st.columns(2)
 
-with col1:
-    st.subheader("Economic Indicators")
+    with col1:
+        inflation = st.number_input("Breakeven Inflation Rate", value=float(latest["Breakeven Inflation Rate"]), format="%.4f", help="Enter the current breakeven inflation rate.")
 
-    inflation = st.number_input(
-        "Breakeven Inflation Rate (%)",
-        value=float(latest["Breakeven Inflation Rate"]),
-        format="%.4f"
-    )
+        federal_funds = st.number_input("Federal Funds Efficiency Rate", value=float(latest["Federal Funds Efficiency Rate"]), format="%.4f", help="Enter the current federal funds rate.")
 
-    treasury_yield = st.number_input(
-        "Current Market Yield on Treasury Securities (%)",
-        value=float(latest["Market Yield on Treasury Securities"]),
-        format="%.4f"
-    )
+        oil_production = st.number_input("Weekly U.S. Field Production of Crude Oil (Thousand Barrels per Day)", value=float(latest["Weekly U.S. Field Production of Crude Oil  Thousand Barrels per Day"]), format="%.2f")
 
-    federal_funds = st.number_input(
-        "Federal Funds Effective Rate (%)",
-        value=float(latest["Federal Funds Efficiency Rate"]),
-        format="%.4f"
-    )
+    with col2:
+        oil_stocks = st.number_input("Weekly U.S. Ending Stocks excluding SPR of Crude Oil (Thousand Barrels)", value=float(latest["Weekly U.S. Ending Stocks excluding SPR of Crude Oil  Thousand Barrels"]), format="%.2f")
 
-with col2:
-    st.subheader("Oil and Gas Indicators")
+        current_gas_price = st.number_input("Current U.S. Gasoline Price ($ per Gallon)", value=float(latest["Gas Price"]), format="%.3f")
 
-    oil_production = st.number_input(
-        "Weekly U.S. Field Production of Crude Oil (Thousand Barrels per Day)",
-        value=float(latest["Weekly U.S. Field Production of Crude Oil  Thousand Barrels per Day"]),
-        format="%.2f"
-    )
+    submitted = st.form_submit_button("Generate Predictions", use_container_width=True)
 
-    oil_stocks = st.number_input(
-        "Weekly U.S. Crude Oil Stocks Excluding SPR (Thousand Barrels)",
-        value=float(latest["Weekly U.S. Ending Stocks excluding SPR of Crude Oil  Thousand Barrels"]),
-        format="%.2f"
-    )
+#Generate predictions
+if submitted:
+    inputs = {"Inflation": inflation, "Federal_Funds": federal_funds, "Oil_Production": oil_production, "Oil_Stocks": oil_stocks, "Current_Gas_Price": current_gas_price}
 
-    current_gas = st.number_input(
-        "Current Gasoline Price ($ per Gallon)",
-        value=float(latest["Gas Price"]),
-        format="%.4f"
-    )
+    try:
+        validate_inputs(inputs)
+        linear_predictions = make_prediction(inputs, linear_models)
+        rf_predictions = make_random_forest_prediction(inputs, rf_models)
 
-st.divider()
+        #Save predictions so they remain visible after a rerun.
+        st.session_state["custom_inputs"] = inputs
+        st.session_state["linear_predictions"] = linear_predictions
+        st.session_state["rf_predictions"] = rf_predictions
 
-#Generate prediction
-if st.button("Generate Prediction", type="primary", use_container_width=True):
+    except Exception as e:
+        st.error(f"Unable to generate predictions: {e}")
 
-    inputs = {
-        "Inflation": inflation,
-        "Federal_Funds": federal_funds,
-        "Oil_Production": oil_production,
-        "Oil_Stocks": oil_stocks,
-        "Current_Gas_Price": current_gas
-    }
+#Display predictions
+if ("linear_predictions" in st.session_state and "rf_predictions" in st.session_state):
+    linear_predictions = st.session_state["linear_predictions"]
+    rf_predictions = st.session_state["rf_predictions"]
 
-    predictions = make_prediction(inputs, models)
+    st.divider()
+    st.header("Prediction Results")
 
-    st.session_state["custom_predictions"] = predictions
-    st.session_state["custom_inputs"] = inputs
-
-#Display results
-if "custom_predictions" in st.session_state:
-
-    predictions = st.session_state["custom_predictions"]
-
-    st.header("Your Predicted Results")
-
+    #Linear Regression
+    st.subheader("Multi-stage Linear Regression")
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.metric(
-            "Predicted Crude Oil Price",
-            f"${predictions['Predicted_Crude']:.2f}",
-            delta=f"${predictions['Predicted_Crude'] - latest['Crude Oil Prices']:.2f}"
-        )
+        st.metric("Predicted Crude Oil Price", f"${linear_predictions['Predicted_Crude']:.2f}")
 
     with col2:
-        st.metric(
-            "Predicted Treasury Yield",
-            f"{predictions['Predicted_Yield']:.3f}%",
-            delta=f"{predictions['Predicted_Yield'] - latest['Market Yield on Treasury Securities']:.3f} percentage points"
-        )
+        st.metric("Predicted Treasury Yield", f"{linear_predictions['Predicted_Yield']:.3f}%")
 
     with col3:
-        st.metric(
-            "Predicted Gasoline Price",
-            f"${predictions['Predicted_Gas']:.3f}",
-            delta=f"${predictions['Predicted_Gas'] - current_gas:.3f}"
-        )
+        st.metric("Predicted Gasoline Price", f"${linear_predictions['Predicted_Gas']:.3f}")
 
+    #Random Forest
+    st.subheader("Multi-stage Random Forest")
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric("Predicted Crude Oil Price", f"${rf_predictions['Predicted_Crude']:.2f}")
+
+    with col2:
+        st.metric("Predicted Treasury Yield", f"{rf_predictions['Predicted_Yield']:.3f}%")
+
+    with col3:
+        st.metric("Predicted Gasoline Price", f"${rf_predictions['Predicted_Gas']:.3f}")
+
+    # Compare the gas predictions
     st.divider()
+    st.header("Gasoline Price Comparison")
 
-    #Historical charts with custom prediction added
-    st.header("Historical Trends and Your Prediction")
+    comparison = pd.DataFrame({
+        "Model": ["Current Gasoline Price", "Multi-stage Linear Regression", "Multi-stage Random Forest"],
+        "Gasoline Price": [st.session_state["custom_inputs"]["Current_Gas_Price"], linear_predictions["Predicted_Gas"], rf_predictions["Predicted_Gas"]]
+    })
 
-    prediction_date = latest["Week of"] + pd.Timedelta(days=7)
+    st.dataframe(comparison, hide_index=True, use_container_width=True)
 
-    #Crude oil chart
-    st.subheader("Crude Oil Prices")
+    st.bar_chart(comparison.set_index("Model"))
 
-    crude_plot = df[["Week of", "Crude Oil Prices"]].copy()
-    crude_plot = crude_plot.rename(columns={"Crude Oil Prices": "Historical Price"})
-    crude_plot.loc[len(crude_plot)] = [prediction_date, predictions["Predicted_Crude"]]
-    crude_plot = crude_plot.rename(columns={"Historical Price": "Crude Oil Price"})
+    #Difference between models
+    difference = (rf_predictions["Predicted_Gas"] - linear_predictions["Predicted_Gas"])
 
-    st.line_chart(crude_plot.set_index("Week of"))
-
-    # Treasury yield chart
-    st.subheader("Market Yield on Treasury Securities")
-
-    yield_plot = df[["Week of", "Market Yield on Treasury Securities"]].copy()
-    yield_plot.loc[len(yield_plot)] = [prediction_date, predictions["Predicted_Yield"]]
-
-    st.line_chart(yield_plot.set_index("Week of"))
-
-    #Gasoline price chart
-    st.subheader("Gasoline Prices")
-
-    gas_plot = df[["Week of", "Gas Price"]].copy()
-
-    gas_plot.loc[len(gas_plot)] = [prediction_date, predictions["Predicted_Gas"]]
-
-    st.line_chart(gas_plot.set_index("Week of"))
+    st.info(
+        f"The Random Forest prediction is ${abs(difference):.3f} "
+        f"{'higher' if difference > 0 else 'lower' if difference < 0 else 'the same as'} "
+        "the Linear Regression prediction."
+    )
